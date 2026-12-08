@@ -57,6 +57,7 @@
     document.body.classList.remove("locked");
     await loadScript("app.js");
     await loadScript("ogren.js");
+    await loadScript("sync.js");
     window.dispatchEvent(new HashChangeEvent("hashchange"));   // Yeni eklenen sayfalar da açılabilsin
   }
 

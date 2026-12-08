@@ -47,7 +47,10 @@
   }
   function toggleSaved(key) {
     var s = store();
-    if (s.saved[key]) delete s.saved[key]; else s.saved[key] = Date.now();
+    if (!s.unsaved) s.unsaved = {};
+    // Çıkarma zamanı da tutulur; eşitlemede diğer cihaz yıldızı geri getirmesin diye.
+    if (s.saved[key]) { delete s.saved[key]; s.unsaved[key] = Date.now(); }
+    else { s.saved[key] = Date.now(); delete s.unsaved[key]; }
     APP.save();
   }
 

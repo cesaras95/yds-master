@@ -40,8 +40,23 @@
     return { attempts: {}, mock: { active: null, history: [] } };
   }
   function save() {
+    state.upd = Date.now();
+    if (state.mock && state.mock.active) state.mock.active.upd = state.upd;   // Eşitlemede en son dokunulan sınav kazanır
+    write();
+    if (window.YDS_SYNC) window.YDS_SYNC.changed();                             // js/sync.js: buluta gönderilecek
+  }
+  function write() {
     try { window.localStorage.setItem(KEY, JSON.stringify(state)); }
     catch (e) { storageOk = false; }
+  }
+  // Eşitleme, diğer cihazdan gelen kayıtla birleştirilmiş durumu buradan yazar.
+  // Soru çözerken ya da deneme sırasında ekranı yeniden çizmez; yeni veri bir sonraki sayfa geçişinde görünür.
+  function replaceState(next) {
+    if (!next.mock) next.mock = { active: null, history: [] };
+    state = next;
+    write();
+    var name = (location.hash || "#/panel").replace("#/", "");
+    if (name !== "coz" && !(name === "deneme" && state.mock.active)) route();
   }
   // Bir sorunun bütün denemeleri: [{c: "B", ok: true, ms: 41000, at: 1731260000000}, ...]
   function attemptsOf(id) { return state.attempts[id] || []; }
@@ -842,14 +857,15 @@
   function viewBackup(message) {
     var count = Object.keys(state.attempts).length;
     view.innerHTML =
-      "<h1>Yedekleme</h1><p class=\"lead\">İlerlemen yalnızca bu bilgisayardaki bu tarayıcıda durur. Ara sıra yedek almak iyi bir alışkanlık.</p>" +
+      "<h1>Yedekleme ve eşitleme</h1><p class=\"lead\">İlerlemen bu cihazda saklanır. Eşitlemeyi açarsan bilgisayar ve telefon aynı kaydı kullanır.</p>" +
       (message ? '<div class="notice info" role="status">' + esc(message) + "</div>" : "") + storageNotice() +
+      '<div id="sync-card"></div>' +
       '<div class="card"><h2>Yedek al</h2><p>Kayıtlı ' + count + ' sorunun cevap geçmişini, deneme sınavı sonuçlarını ve kelime çalışmalarını bir dosyaya indirir.</p><button type="button" class="btn primary" id="b-export">İlerlemeyi dosyaya indir</button></div>' +
       '<div class="card"><h2>Yedekten geri yükle</h2><p>Daha önce indirdiğin yedek dosyasını seç. Şu anki ilerlemenin yerine geçer.</p><input type="file" id="b-file" accept="application/json,.json"></div>' +
       '<div class="card"><h2>Sıfırla</h2><p>Bütün cevap geçmişini ve deneme sonuçlarını siler. Geri alınamaz.</p><button type="button" class="btn danger" id="b-reset">İlerlemeyi sil</button></div>';
 
     document.getElementById("b-export").onclick = function () {
-      var blob = new Blob([JSON.stringify({ app: "ydsmaster", version: 1, exportedAt: new Date().toISOString(), attempts: state.attempts, mock: mockState(), learn: state.learn || {} }, null, 2)], { type: "application/json" });
+      var blob = new Blob([JSON.stringify({ app: "ydsmaster", version: 1, exportedAt: new Date().toISOString(), attempts: state.attempts, mock: mockState(), learn: state.learn || {}, resetAt: state.resetAt }, null, 2)], { type: "application/json" });
       var a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       a.download = "yds-master-yedek-" + new Date().toISOString().slice(0, 10) + ".json";
@@ -864,7 +880,7 @@
         try {
           var data = JSON.parse(reader.result);
           if (data.app !== "ydsmaster" || typeof data.attempts !== "object") throw new Error("format");
-          state = { attempts: data.attempts, mock: data.mock || { active: null, history: [] }, learn: data.learn || {} };
+          state = { attempts: data.attempts, mock: data.mock || { active: null, history: [] }, learn: data.learn || {}, resetAt: data.resetAt };
           save(); route();
           viewBackup("Yedek geri yüklendi: " + Object.keys(state.attempts).length + " sorunun geçmişi alındı.");
         } catch (err) {
@@ -873,11 +889,13 @@
       };
       reader.readAsText(file);
     };
+    if (window.YDS_SYNC) window.YDS_SYNC.renderCard(document.getElementById("sync-card"));
     // Yanlışlıkla silmeyi önlemek için iki kez tıklamak gerekir.
     var reset = document.getElementById("b-reset"), armed = false;
     reset.onclick = function () {
       if (!armed) { armed = true; reset.textContent = "Emin misin? Silmek için tekrar tıkla"; return; }
-      state = { attempts: {}, mock: { active: null, history: [] } };
+      // resetAt: eşitleme açıksa diğer cihazdaki eski kayıtlar da bu andan öncesi sayılıp silinir.
+      state = { attempts: {}, mock: { active: null, history: [] }, resetAt: Date.now() };
       save(); route();
       viewBackup("Bütün ilerleme silindi.");
     };
@@ -888,6 +906,7 @@
   window.YDS_APP = {
     get state() { return state; },
     save: save,
+    replaceState: replaceState,
     register: function (name, fn) { ROUTES[name] = fn; },
     startSession: startSession,
     go: go,
