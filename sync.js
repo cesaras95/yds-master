@@ -96,15 +96,19 @@
         return r.json();
       });
   }
-  // Bu hesaptaki YDS Master gist'ini bulur; yoksa gizli (secret) bir tane açar.
-  function findOrCreateGist() {
+  // Bu hesaptaki bütün YDS Master gist'lerini bulur (en eskisi başta); hiç yoksa gizli (secret) bir tane açar.
+  // İki cihaz aynı anda ilk kez bağlanırsa iki ayrı gist açılabilir. Bu yüzden her eşitlemede hepsi okunup
+  // birleştirilir ve en eskisi ortak kayıt olarak kullanılır. Böylece cihazlar her zaman aynı deftere yazar.
+  function findGists() {
+    var found = [];
     function page(n) {
       return gh("/gists?per_page=100&page=" + n).then(function (list) {
-        var hit = list.filter(function (g) { return g.files && g.files[FILE]; })[0];
-        if (hit) return hit.id;
+        list.forEach(function (g) { if (g.files && g.files[FILE]) found.push(g); });
         if (list.length === 100 && n < 5) return page(n + 1);
+        found.sort(function (a, b) { return a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : (a.id < b.id ? -1 : 1); });
+        if (found.length) return found.map(function (g) { return g.id; });
         var files = {}; files[FILE] = { content: JSON.stringify(APP.state) };
-        return gh("/gists", { method: "POST", body: { description: DESC, public: false, files: files } }).then(function (g) { return g.id; });
+        return gh("/gists", { method: "POST", body: { description: DESC, public: false, files: files } }).then(function (g) { return [g.id]; });
       });
     }
     return page(1);
@@ -131,24 +135,28 @@
     if (!c.token) return Promise.resolve();
     if (busy) { again = true; return Promise.resolve(); }
     busy = true; setStatus("busy", "Eşitleniyor…");
-    var gistP = c.gistId ? Promise.resolve(c.gistId) : findOrCreateGist();
-    var gistId;
-    return gistP.then(function (id) {
-      gistId = id;
-      if (c.gistId !== id) { c.gistId = id; setCfg(c); }
-      return readRemote(id);
-    }).then(function (remote) {
-      var local = APP.state;
-      var merged = merge(local, remote);
-      var changedLocal = stable(merged) !== stable(local);
-      if (changedLocal) APP.replaceState(merged);
-      if (stable(merged) !== stable(remote)) return writeRemote(gistId, merged);
+    var ids, remotes;
+    return findGists().then(function (list) {
+      ids = list;
+      return Promise.all(ids.map(readRemote));
+    }).then(function (rs) {
+      remotes = rs;
+      var local = APP.state, merged = local;
+      rs.forEach(function (r) { if (r && !r.movedTo) merged = merge(merged, r); });
+      if (stable(merged) !== stable(local)) APP.replaceState(merged);
+      var writes = [];
+      if (stable(merged) !== stable(rs[0])) writes.push(writeRemote(ids[0], merged));
+      // Fazladan açılmış kayıtlar boşaltılıp ortak kayda yönlendirilir (içerikleri az önce birleştirildi).
+      ids.slice(1).forEach(function (id, i) {
+        if (!rs[i + 1] || rs[i + 1].movedTo !== ids[0]) writes.push(writeRemote(id, { movedTo: ids[0] }));
+      });
+      return Promise.all(writes);
     }).then(function () {
-      var c2 = cfg(); c2.lastSync = Date.now(); setCfg(c2);
+      var c2 = cfg(); c2.lastSync = Date.now(); c2.gistId = ids[0]; setCfg(c2);
       setStatus("ok", "", c2.lastSync);
     }).catch(function (err) {
       var m = err && err.message;
-      if (m === "NOGIST") { var c3 = cfg(); delete c3.gistId; setCfg(c3); again = true; setStatus("busy", "Kayıt dosyası yeniden aranıyor…"); return; }
+      if (m === "NOGIST") { again = true; setStatus("busy", "Kayıt dosyası yeniden aranıyor…"); return; }
       setStatus("err",
         m === "AUTH" ? "GitHub anahtarı geçersiz ya da süresi dolmuş. Yeni bir anahtar girmen gerekiyor." :
         m === "FORBIDDEN" ? "GitHub erişimi reddetti. Anahtarda “gist” yetkisinin işaretli olduğundan emin ol." :
@@ -182,7 +190,10 @@
   function statusHtml() {
     if (status.state === "err") return '<div class="notice warn">' + APP.esc(status.msg) + "</div>";
     if (status.state === "busy") return '<p class="muted">' + APP.esc(status.msg) + "</p>";
-    return '<p class="muted">Son eşitleme: <b>' + ago(status.at) + "</b></p>";
+    // İki cihazda bu satır aynıysa ikisi aynı kaydı kullanıyor demektir.
+    var solved = Object.keys(APP.state.attempts || {}).length, g = cfg().gistId || "";
+    return '<p class="muted">Son eşitleme: <b>' + ago(status.at) + "</b><br>Kayıtlı soru: <b>" + solved + "</b>" +
+      (g ? " · Kayıt kodu: <b>" + APP.esc(g.slice(-4)) + "</b>" : "") + "</p>";
   }
 
   // ---------- Yedekleme sayfasındaki kart ----------
